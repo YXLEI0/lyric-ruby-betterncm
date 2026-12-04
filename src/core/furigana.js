@@ -262,6 +262,14 @@
     /[\u3005\u3006\u3007\u4E00-\u9FFF\u3400-\u4DBF\u3041-\u3096\u30A1-\u30FA\u30FC0-9\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5AA-Za-z\u00C0-\u024F\u221E\u2605\u2606\u266A\u2661\u2665\u00D7\u00F7\u2211\u221A\u203B]/;
   var RE_ONLY_KANA = /^[\u3041-\u3096\u30A1-\u30FA\u30FC]$/;
   /*
+   * "助词后面还接着假名，所以不算词边界"这条只认**平假名**。
+   * `ありがとう`（と+う）、`について`（に+つ）后面接的还是平假名；
+   * 片假名紧跟助词就是下一个词了：`好みのタイプにクルリ`（の+タ、に+ク）、
+   * `君のハート`（の+ハ）。以前把片假名也当成"还是假名"，整串被收成一个底字，
+   * 括号读音被拉成一整行注音。
+   */
+  var RE_HIRA_ONLY = /^[\u3041-\u3096\u30FC]$/;
+  /*
    * 括号里**只认假名**：`口吻（kiss）`、`良い（Hz）` 这种括号里的拉丁串多半不是读音
    * （真机：翻译行里的 `（Hz）` 会被当成 良い 的读音，注出个 "Hz" 来）。
    * 网站给的拉丁读音（UtaTen 的 `口吻 = kiss`）走 external 那条路，不受这里影响。
@@ -317,7 +325,7 @@
     var cut = 0;
     for (var i = 0; i < run.length - 1; i++) {
       if (PAREN_PARTICLES.indexOf(run.charAt(i)) < 0) continue;
-      if (RE_ONLY_KANA.test(run.charAt(i + 1))) continue;
+      if (RE_HIRA_ONLY.test(run.charAt(i + 1))) continue;
       cut = i + 1;
     }
     var base = run.slice(cut);
@@ -326,8 +334,10 @@
      * 剩下的开头的假名是前一个词的尾巴（`イナイイナイ×点`）—— 只在后面确实还有
      * 汉字 / 西文 / 符号可注时才削；纯假名的底字（`ありがとう(センキュー)`）
      * 一个字都不能削，否则只剩最后一个假名。
+     * 长音符 ー 也算假名：`ハート` 以前被判成"里面还有非假名"，ハ 和 ー 被当尾巴削掉，
+     * 注释只剩一个 ト（读音却是 ハート）。
      */
-    if (/[^\u3041-\u3096\u30A1-\u30FA]/.test(base)) {
+    if (/[^\u3041-\u3096\u30A1-\u30FA\u30FC]/.test(base)) {
       var lead = 0;
       while (lead < base.length - 1 && RE_ONLY_KANA.test(base.charAt(lead))) lead++;
       base = base.slice(lead);
@@ -342,7 +352,7 @@
      *   6 拍 > 一回 能有的 5 拍 → 不当读音、括号留着。
      */
     function capacity(t) {
-      var left = String(t).replace(/[\u3041-\u3096\u30A1-\u30FA]/g, "");
+      var left = String(t).replace(/[\u3041-\u3096\u30A1-\u30FA\u30FC]/g, "");
       return Math.floor(left.length * 2.5) + (t.length - left.length);
     }
     /*
@@ -352,7 +362,7 @@
      * 只有"两个以上汉字 + 平假名长短语"才用拍数判（`もう一回（もういいかい）`）。
      */
     var katakanaOnly = /^[\u30A1-\u30FA\u30FC\u30FB]+$/.test(kana);
-    var baseNonKana = String(base).replace(/[\u3041-\u3096\u30A1-\u30FA]/g, "");
+    var baseNonKana = String(base).replace(/[\u3041-\u3096\u30A1-\u30FA\u30FC]/g, "");
     if (!katakanaOnly && baseNonKana.length > 1 && kana.length > capacity(base)) {
       /*
        * 拍数比底字能有的读音还长 → 括号里那句**不是这个字的读音**
@@ -433,6 +443,17 @@
     return null;
   }
 
+  /**
+   * 底字尾巴上**本来就写着**的那一串假名（`体フラフラ` → フラフラ、`怒れる人` → ""）。
+   * 末尾的助词不算（`心の` 的 の 是助词，读音是 こころん 那种整段念）。
+   */
+  function kanaTailOf(base) {
+    var s = String(base == null ? "" : base);
+    var i = s.length;
+    while (i > 0 && /[\u3041-\u3096\u30A1-\u30FA\u30FC]/.test(s.charAt(i - 1))) i--;
+    return s.slice(i).replace(/[をがはにへとでのやをもな]+$/, "");
+  }
+
   function parenReadings(s, tagSet) {
     var list = [];
     if (!s || (s.indexOf("(") < 0 && s.indexOf("（") < 0)) return list;
@@ -486,6 +507,21 @@
        * "对括号读音的判断保守一点"）。
        */
       if (isRepeatedSyllables(kana)) continue;
+      /*
+       * 底字里**本来就写着**的那截假名，真读音必须把它念出来。
+       * 真机（ありきたりな恋の歌）：`緊張！体フラフラ（ぱふぱふ）`、`好みのタイプに
+       * クルリ（じいいい）`、`姿キラキラ（ドンドンドン）` —— 括号里是跟着唱的拟声 /
+       * 耳语，不是这个词的读法。底字的 フラフラ / クルリ 明明白白写在歌词里，括号里
+       * 却一个字都对不上，就不认（用户："这些括号并不是读音"），括号原样留在歌词里。
+       * 反过来 `好き（すき）`、`忘れないで（わすれないで）` 都对得上，照旧注。
+       *
+       * 只判"有意思的尾巴"：片假名（フラフラ / キラキラ / クルリ 这种整个词都写着假名）
+       * 或者三个假名以上的平假名尾巴。送假名（`限界超え` 的 え、`好き` 的 き）不判 ——
+       * 那是作者给整段标的读音（`限界超え（みのり）` 这种名字标注照旧走原来的路）。
+       */
+      var baseTail = kanaTailOf(base);
+      var tailDecisive = /[\u30A1-\u30FA\u30FC]/.test(baseTail) || baseTail.length >= 3;
+      if (tailDecisive && baseTail.length < base.length && toHira(kana).indexOf(toHira(baseTail)) < 0) continue;
       var hasKanji = /[\u4E00-\u9FFF\u3400-\u4DBF\u3005\u3006\u3007]/.test(base);
       /*
        * 底字不是汉字时，得多问一句"括号里这是读音吗"（以前一律不认，于是

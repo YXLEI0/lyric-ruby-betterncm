@@ -8652,6 +8652,54 @@ test("逐字歌词：括号前面有空格时（人 （ランゲラー））括�
   }
 });
 
+test("逐字歌词：括号里跟着唱的拟声（ぱふぱふ / じいいい）不当读音，括号留在歌词里", async () => {
+  /*
+   * 真机（ありきたりな恋の歌）：`緊張！体フラフラ（ぱふぱふ）`、`好みのタイプにクルリ（じいいい）`。
+   * 括号里是唱出来的拟声 / 耳语，不是前面那个词的读法 —— 以前 ぱふぱふ 顶在 フラフラ
+   * 上面，括号还被藏掉（用户："这些括号并不是读音"）。
+   */
+  const karaoke = (line) =>
+    Array.from(line)
+      .map((c, i, all) => {
+        const t = c + (i < all.length - 1 ? " " : "");
+        return (
+          '<div class="rnp-karaoke-word is-cjk' + (i < all.length - 1 ? " end-with-space" : "") + '">' +
+          "<span>" + t + "</span>" +
+          '<span class="rnp-karaoke-word-filler">' + t + "</span></div>"
+        );
+      })
+      .join("");
+  const HTML = `<!doctype html><html><head></head><body>
+<div class="m-playbar"><div class="words">
+  <span class="name"><a href="#">ありきたりな恋の歌</a></span>
+  <span class="by"><a href="#">GYARI / 花隈千冬 / 小春六花</a></span>
+</div></div>
+<div class="m-lyric"><div class="rnp-lyrics-line" offset="0"><div class="rnp-lyrics-line-karaoke">${karaoke("緊張！体フラフラ（ぱふぱふ）")}</div></div></div>
+</body></html>`;
+  const env = bootPlugin(HTML, { config: { online: false, llmEnabled: false, externalUtaten: false } });
+  env.window.WKFurigana.setTokenizer(fakeFuriganaTokenizer({ 緊張: "キンチョウ", 体: "カラダ" }));
+  await env.runLoad();
+  await sleep(700);
+
+  const root = env.document.querySelector(".rnp-lyrics-line-karaoke");
+  const rubies = Array.from(root.querySelectorAll(".wk-ruby")).map((r) => [
+    r.childNodes[0].nodeValue,
+    r.querySelector(".wk-rt").textContent,
+  ]);
+  // 每个格子里是「本体 + 替身」两份，同一个注音会出现两次
+  const uniq = [];
+  for (const p of rubies) if (!uniq.some((q) => q[0] === p[0] && q[1] === p[1])) uniq.push(p);
+  assert.deepStrictEqual(uniq, [["緊張", "きんちょう"], ["体", "からだ"]], "只有 緊張 / 体 要注音：" + JSON.stringify(rubies));
+  assert.deepStrictEqual(
+    Array.from(root.querySelectorAll(".wk-hide")).map((h) => h.textContent),
+    [],
+    "括号不当读音就不许藏：" + root.innerHTML
+  );
+  const diag = env.window.WK.diag();
+  const lineText = (diag.tokens[0] || {}).text || "";
+  assert.ok(lineText.indexOf("（ぱふぱふ）") >= 0, "括号要原样留在歌词里：" + lineText);
+});
+
 test("逐字歌词：合并成一组的词（带括号读音）双击也能改读音", async () => {
   /*
    * 逐字层里一个词跨好几格时，整段字（含括号读音那段）只放在**头一格**上，

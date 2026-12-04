@@ -1012,3 +1012,80 @@ test("单字词头读法：掻 かき、切 きり、奏 かなでる 都要能�
   // 一律平假名
   assert.ok(!/[ァ-ヶー]/.test(JSON.stringify(kas)), "候选不许是片假名：" + JSON.stringify(kas));
 });
+
+test("括号里跟着唱的拟声 / 耳语（ぱふぱふ・じいいい・ドンドンドン）不当读音", async () => {
+  /*
+   * 真机（ありきたりな恋の歌）：
+   *   `緊張！体フラフラ（ぱふぱふ）` / `好みのタイプにクルリ（じいいい）` /
+   *   `姿キラキラ（ドンドンドン）` —— 这些括号是唱出来的拟声、耳语、打击声，
+   *   不是前面那个词的读法。以前把括号内容当成读音：屏幕上 ぱふぱふ 顶在 フラフラ 上面，
+   *   括号本身还被藏掉（用户："这些括号并不是读音"）。
+   *
+   * 判据：底字里本来就写着的那截假名（`体フラフラ` 的 フラフラ、`好みのタイプにクルリ`
+   * 的 クルリ），真读音必须把它念出来 —— 括号里一个字都对不上就不是读音。
+   * 顺带两处底字收窄：助词后面跟片假名（`の`+`タ`、`に`+`ク`）以前不算词边界，
+   * 整串被收成一个底字；长音符 ー 以前被当成"非假名"，`ハート` 会被削成 `ト`。
+   */
+  const ctx = newWindow();
+  const W = ctx.window;
+  loadScripts(ctx.dom, [VENDOR_KUROMOJI].concat(VENDOR_FILES));
+  W.betterncm = {
+    fs: {
+      readFile(p) {
+        const buf = fs.readFileSync(p);
+        const u8 = new W.Uint8Array(buf.length);
+        u8.set(buf);
+        return u8.buffer;
+      },
+    },
+  };
+  W.WKFurigana.configure({ dicPath: path.join(ROOT, "vendor", "dict") });
+  W.WKFurigana.load(() => {});
+  await new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      if (W.WKFurigana.ready()) {
+        clearInterval(timer);
+        resolve(true);
+      } else if (Date.now() - t0 > 30000) {
+        clearInterval(timer);
+        reject(new Error("词典加载超时"));
+      }
+    }, 50);
+  });
+
+  const pairs = (s2) => Array.from(W.WKFurigana.tokens(s2) || [], (t) => [t.text, t.kana || (t.hide ? "HIDE" : "")]);
+
+  assert.deepStrictEqual(
+    pairs("緊張！体フラフラ（ぱふぱふ）"),
+    [["緊張", "きんちょう"], ["体", "からだ"]],
+    "ぱふぱふ 不是 体フラフラ 的读音，括号也不许藏：" + JSON.stringify(pairs("緊張！体フラフラ（ぱふぱふ）"))
+  );
+  assert.deepStrictEqual(
+    pairs("好みのタイプにクルリ（じいいい）"),
+    [["好", "この"]],
+    "じいいい 不是 クルリ 的读音：" + JSON.stringify(pairs("好みのタイプにクルリ（じいいい）"))
+  );
+  assert.deepStrictEqual(
+    pairs("姿キラキラ（ドンドンドン）"),
+    [["姿", "すがた"]],
+    "ドンドンドン 不是 キラキラ 的读音：" + JSON.stringify(pairs("姿キラキラ（ドンドンドン）"))
+  );
+
+  // 真读音照旧要认（底字尾巴上的假名对得上）
+  assert.deepStrictEqual(
+    pairs("怒れる人（ランゲラー）"),
+    [["怒れる人", "ランゲラー"], ["（ランゲラー）", "HIDE"]],
+    "整段念的括号读音要留着：" + JSON.stringify(pairs("怒れる人（ランゲラー）"))
+  );
+  assert.deepStrictEqual(
+    pairs("君のことが好き（すき）"),
+    [["君", "きみ"], ["好き", "すき"], ["（すき）", "HIDE"]],
+    "助词后面跟片假名/动词要能切开：" + JSON.stringify(pairs("君のことが好き（すき）"))
+  );
+  assert.deepStrictEqual(
+    pairs("君のハート（ハート）"),
+    [["君", "きみ"], ["ハート", "ハート"], ["（ハート）", "HIDE"]],
+    "长音符 ー 不许当成非假名把底字削掉（ハート 不能只剩 ト）：" + JSON.stringify(pairs("君のハート（ハート）"))
+  );
+});
