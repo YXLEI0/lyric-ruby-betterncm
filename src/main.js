@@ -1271,6 +1271,24 @@
   function updateSongScope() {
     if (!state.annotator) return;
     /*
+     * 换歌检测要排在节流**之前**：节流只是"同一首歌别重复算"，不是"换歌也等等"。
+     *
+     * 以前清零写在 maybeExternal 里，可它默认（外部网站关闭）在函数开头就 return 了，
+     * 于是换歌后的头 1.5 秒内新歌拿到的还是上一首的整首专属读音表
+     * （`Disco No.39` 的 no=ナンバー 套到下一首），注上去之后又不会自己改。
+     */
+    var scopeSong = "";
+    try {
+      var who = externalIdentity();
+      scopeSong = String(who.id || "") + "\u0000" + String(who.title || "") + "\u0000" + (who.artists || []).join("/");
+    } catch (eWho) {
+      scopeSong = "";
+    }
+    if (scopeSong && scopeSong !== songScopeSongId) {
+      songScopeSongId = scopeSong;
+      songScopeAt = 0;
+    }
+    /*
      * 每轮 pass 都重新取一遍"整首歌名 + 歌词"太贵（两次 findRegions + 逐行取文本），
      * 歌词滚动时一秒几十轮就是白烧 CPU。1.5 秒内只算一次；换歌时 songScopeAt 清零。
      */
@@ -1295,9 +1313,31 @@
     }
     var key = title + "\u0000" + lyrics.slice(0, 4000);
     if (songScopeCache.key === key) return;
+    // 换了一首歌：上一首的排障记录别混进这一首的诊断导出里
+    try {
+      lineDiag.length = 0;
+      gapDiag.length = 0;
+      editDiag.length = 0;
+      gapSeen = {};
+    } catch (eDiag) {
+      /* 数组还没建出来也没关系 */
+    }
+    var prevWords = state.songWords;
+    var prevLong = state.longWords;
     songScopeCache = { key: key, words: matchSongReading(title, lyrics), longWords: collectLongVowelWords(lyrics) };
     state.songWords = songScopeCache.words;
     state.longWords = songScopeCache.longWords;
+    /*
+     * 表变了就把已经注上的行就地改一遍：换歌那一下可能已经有几行用旧表注好了，
+     * 不 relabel 的话它们会一直停在旧读音（clean 的 wrap 不会再重切）。
+     */
+    if (prevWords !== state.songWords || prevLong !== state.longWords) {
+      try {
+        if (state.annotator && state.annotator.relabel) state.annotator.relabel();
+      } catch (eRel) {
+        /* 改写失败下一轮 pass 会再补 */
+      }
+    }
   }
 
   /**
@@ -3834,6 +3874,7 @@
      */
     try {
       var guard = function (ev) {
+        if (!config.enabled) return; // 停用之后不劫持宿主事件，也不给不显示的编辑器
         var t = editableFrom(ev.target, ev);
         if (!t) return;
         /*
@@ -3859,6 +3900,7 @@
       document.addEventListener(
         "dblclick",
         function (ev) {
+          if (!config.enabled) return;
           var t = editableFrom(ev.target, ev);
           if (!t) return;
           ev.preventDefault();
@@ -4245,24 +4287,15 @@
       var clean = sanitizeSpans(list, line);
       if (clean && clean.length) return clean;
     }
-    for (var key in map) {
-      if (!Object.prototype.hasOwnProperty.call(map, key) || key === line) continue;
-      var at0 = key.indexOf(line);
-      if (at0 < 0) continue;
-      var raw = map[key];
-      if (!raw || !raw.length) continue;
-      var shifted = [];
-      for (var i = 0; i < raw.length; i++) {
-        var sp = raw[i];
-        if (!sp) continue;
-        var at = (typeof sp[0] === "number" ? sp[0] : parseInt(sp[0], 10)) - at0;
-        var word = String(sp[1] == null ? "" : sp[1]);
-        if (!(at >= 0) || !word) continue;
-        if (line.substr(at, word.length) !== word) continue;
-        shifted.push([at, word, String(sp[2] == null ? "" : sp[2])]);
-      }
-      if (shifted.length) return shifted;
-    }
+    /*
+     * 只认精确的行键。
+     *
+     * 以前这里还有一层"别的键包含这一行就把位置平移过来"的兜底，是给早期
+     * "键里夹着罗马音 / 翻译"的旧格式准备的。旧的缓存数据已经由
+     * purgeStaleInlineFixes 清过一次，现在新存的键就是整行原文；这层兜底
+     * 只会在短行上误伤 —— `{ "愛してる": [[0,"愛","めぐみ"]] }` 会让另一行
+     * 单独的 `愛` 也注成 めぐみ，而且 resetSongReadings 按精确键删还清不掉。
+     */
     return null;
   }
 
@@ -4516,11 +4549,31 @@
   function lineTokenHost(region) {
     if (!region || region.nodeType !== 1) return region;
     var kids = region.children || [];
-    for (var i = 0; i < kids.length; i++) {
-      var el = kids[i];
+    var i;
+    var el;
+    for (i = 0; i < kids.length; i++) {
+      el = kids[i];
       if (fontSkipped(el)) continue;
       var own = ownText(el);
       if (own && own.replace(/\s+/g, "")) return el;
+    }
+    /*
+     * 逐字歌词（RNP）：区域是 `div.rnp-lyrics-line`，原文层 `-karaoke` 里
+     * 文字全在更深的词格里，ownText 看不见 —— 以前这里直接返回区域自己，
+     * 而 `romajiOf(区域)` 只往**父节点**找兄弟，标题里的 `-romaji` 是区域的
+     * 子元素，于是逐字行的"音译兜底"整条失效（读不出的汉字一直空着）。
+     * 再按"这一层下面有没有原文文字"找一次，找到原文层，音译层就成了它的兄弟。
+     */
+    for (i = 0; i < kids.length; i++) {
+      el = kids[i];
+      if (fontSkipped(el)) continue;
+      var nested = "";
+      try {
+        nested = originalText(el);
+      } catch (eNested) {
+        nested = "";
+      }
+      if (nested && nested.replace(/\s+/g, "")) return el;
     }
     return region;
   }
@@ -4656,6 +4709,18 @@
     return null;
   }
 
+  /** 播放栏标题 / 歌手的可见原文（跳过注音的 <rt> 和音译 / 翻译层） */
+  function playbarText(el) {
+    if (!el) return "";
+    var s = "";
+    try {
+      s = originalText(el);
+    } catch (e) {
+      s = String(el.textContent || "");
+    }
+    return String(s == null ? "" : s).replace(/^\s+|\s+$/g, "");
+  }
+
   /** 当前歌曲：曲目 id + 歌名 + 歌手（store / 测试替身 / 播放栏 / 页面标题） */
   function externalIdentity() {
     var override = typeof window !== "undefined" ? window.__WK_TRACK__ : null;
@@ -4693,8 +4758,14 @@
     try {
       var n = document.querySelector(".m-playbar .words .name a, .m-playbar .words .name");
       var b = document.querySelector(".m-playbar .words .by a, .m-playbar .words .by");
-      if (n) title = String(n.textContent || "").replace(/^\s+|\s+$/g, "");
-      if (b) artist = String(b.textContent || "").replace(/^\s+|\s+$/g, "");
+      /*
+       * 不能直接读 textContent：播放栏标题也会被我们注音，textContent 里会多出
+       * <rt> 的假名（`泡沫の夢` → `泡沫の夢うたかた…`），标题一变 externalKeyOf
+       * 就变了，于是每一次注音都被当成"换歌"：清索引、作废在途请求、重新搜索，
+       * 而且搜的还是带假名的标题，通常搜不到。
+       */
+      if (n) title = playbarText(n);
+      if (b) artist = playbarText(b);
     } catch (e) {
       title = "";
     }
@@ -5257,7 +5328,18 @@
     var dir = externalCacheDir();
     var fs0 = fsApi();
     if (fs0 && typeof fs0.readDir === "function") {
-      return Promise.resolve(fs0.readDir(dir)).then(
+      /*
+       * readDir 在有的环境里是**同步抛**的（目录还没建 / 没权限）：不包起来，
+       * 设置面板末尾刷新列表那一下就会把整个面板构建打断（purgeLegacyCache
+       * 那边早就包过了，这里漏了）。
+       */
+      var listing;
+      try {
+        listing = Promise.resolve(fs0.readDir(dir));
+      } catch (eRead) {
+        return Promise.resolve([]);
+      }
+      return listing.then(
         function (names) {
           var out = [];
           for (var i = 0; i < (names || []).length; i++) {
@@ -5292,7 +5374,13 @@
    * 会把 loadExternalSong 开头的早退打开，同一首会发起两次请求。
    */
   function externalStale(gen, key) {
-    if (gen === externalGen) return false;
+    /*
+     * 外部网站被关掉 / 同意被撤销之后，在途的请求也不许再落地：
+     * 以前只比 gen，而切换来源、撤销同意那几处都没动 gen —— 结果关掉之后
+     * 请求回来照样写盘、照样把索引装回来（"已获取"显示的其实是词典）。
+     */
+    var off = !externalEnabled();
+    if (gen === externalGen && !off) return false;
     if (externalState.key === key) externalState.loading = false;
     return true;
   }
@@ -5375,8 +5463,10 @@
   /** 每轮扫描前看一眼：换歌 / 开关变了就重新取（缓存命中不联网） */
   function maybeExternal() {
     if (!externalEnabled()) {
-      if (externalState.index) {
+      if (externalState.index || externalState.url || externalState.loading) {
         externalState.index = null;
+        externalState.loading = false;
+        externalState.url = "";
         externalState.status = "";
         refreshExternalUI();
       }
@@ -5392,11 +5482,14 @@
     // 换歌了：先把上一首的索引清掉，别把上一首的读音套到这一首上（非日语歌也一样）
     if (externalState.key !== key) {
       externalState.index = null;
+      externalState.loading = false;
+      externalState.url = ""; // 来源网页也是上一首的，别让人点开旧歌
       songScopeAt = 0; // 整首专属读音要按新歌重算，别等那 1.5 秒
       externalGen++; // 旧歌还在飞的回调从这一刻起一律作废
     }
     if (!songLooksJapanese()) {
       externalState.key = key;
+      externalState.loading = false; // loading 属于当前 key，别卡在 true 上
       externalState.status = "非日语歌，跳过外部网站";
       refreshExternalUI();
       return;
@@ -6817,6 +6910,8 @@
   var songScopeCache = { key: null, words: null };
   /** 上次算"整首读音"的时刻（1.5 秒一次，换歌清零） */
   var songScopeAt = 0;
+  /** 上次看到的曲目身份（id / 歌名 / 歌手）：变了就是换歌，节流也要让路 */
+  var songScopeSongId = null;
   /**
    * 一个区域的"可见原文"（不含任何注音）。
    *
@@ -6985,11 +7080,29 @@
       } catch (e0) {
         /* 还原失败不影响下面 */
       }
+      /*
+       * 网易云换歌会复用 <li>/<p>：上一首日语歌写在这行上的日文字体内联
+       * （font-family !important + data-wk-font）和行高要一起收走，
+       * 不然切到中文歌之后整行还是日文字体，还带着那个行高。
+       */
+      try {
+        var markedFont = document.querySelectorAll("[data-wk-font]");
+        for (var fmi = 0; fmi < markedFont.length; fmi++) {
+          markedFont[fmi].style.removeProperty("font-family");
+          markedFont[fmi].removeAttribute("data-wk-font");
+        }
+        clearLineHeights();
+        jpFontApplied = false;
+        jpFontCss = "";
+      } catch (eFontClean) {
+        /* 清不掉不影响这次判定 */
+      }
       state.lastResult = { scanned: 0, changed: 0, restored: 0, skipped: 0, unstable: 0, nonJapanese: true };
       return;
     }
     var t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
+      state.error = ""; // 扫描成功就说明这次没出事；上一次的异常别一直挂在诊断里
       /*
        * 先定"整首专属读音"是哪一张（见 SONG_READINGS）：换歌之后这一句会重算，
        * 之后注音层查到的 `state.songWords` 就是这首歌的。
@@ -7189,6 +7302,22 @@
       if (state.timerIsRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(state.timer);
       state.timer = null;
       state.timerIsRaf = false;
+    }
+    /*
+     * 停用要把观察器 / 兜底定时器一起收掉：以前只停了状态标志，
+     * observer 还挂在 body 上、每 1.5 秒的 timer 也还在跑（虽然 pass 会早退）。
+     */
+    if (state.observer) {
+      try {
+        state.observer.disconnect();
+      } catch (eObs) {
+        /* 已经断开 */
+      }
+      state.observer = null;
+    }
+    if (state.tickTimer) {
+      clearInterval(state.tickTimer);
+      state.tickTimer = null;
     }
     if (state.annotator) state.annotator.restoreAll();
     // 内联行高是我们写的，停用时要一起收走（DOM 还原测试会逐字节比对）
@@ -7656,6 +7785,30 @@
     if (key === "online") {
       if (state.corrector) state.corrector.setOnline(config.online);
       if (config.online) rescan();
+      return;
+    }
+    if (key === "externalProvider") {
+      // 设置面板里换"查询哪家"：和 RNP 面板走同一套（清状态、作废旧请求、重扫）
+      externalState.key = null;
+      externalState.index = null;
+      externalState.loading = false;
+      externalState.url = "";
+      externalGen++;
+      externalState.skipFile = true;
+      externalState.status = "等待获取";
+      refreshExternalUI();
+      rescan();
+      return;
+    }
+    if (key === "externalCacheDir") {
+      // 缓存目录换了：索引和"已获取"状态都属于旧目录
+      externalState.key = null;
+      externalState.index = null;
+      externalState.loading = false;
+      externalState.url = "";
+      externalGen++;
+      refreshExternalUI();
+      rescan();
       return;
     }
     if (key.indexOf("llm") === 0) {
@@ -8284,6 +8437,8 @@
         externalState.key = null;
         externalState.index = null;
         externalState.loading = false;
+        externalState.url = "";
+        externalGen++; // 在途请求一律作废（关掉之后不许再写盘 / 装回索引）
         externalState.status = wantExternal ? "等待获取" : "";
         saveConfig();
         syncSourceUI();
@@ -8444,6 +8599,7 @@
             externalState.loading = false;
             externalState.status = "";
             externalState.url = "";
+            externalGen++; // 撤销同意后，在途请求回来也不许写盘
             refreshExternalUI();
             rescan();
           } else if (what === "resetSong") {
@@ -9009,8 +9165,17 @@
            */
           var toks = splitSpaceTokens(extraTokens(text, text, lineTokenHost(region), undefined, text), text);
           var karaoke = isKaraokeRegion(region);
-          // 逐字行允许本地词典兜底；普通行只借大模型补"本地读不出来"的字
-          var final = fillGapReadings(text, toks, { dict: karaoke });
+          /*
+           * 逐字行允许本地词典兜底；普通行只借大模型补"本地读不出来"的字。
+           *
+           * 这条兜底只属于**日语句子**：它查的是日语词典 / 汉字表（singleCharReading），
+           * 关掉振假名（furigana:false）或非日语行（中文 / 朝鲜语）时再多注一遍，
+           * 结果就是「关了振假名，逐字歌词上照样冒出一堆假名」、中文行注出日语读法
+           * （中文 我 → われ）。所以先按行语种和开关放行（extraTokens 已经按同样的
+           * 判据走过一遭，这里保持一致）。
+           */
+          var jpLine = nodeLooksJapanese(text, text, lineTokenHost(region), undefined);
+          var final = jpLine && config.furigana !== false ? fillGapReadings(text, toks, { dict: karaoke }) : toks;
           /*
            * 学一下这里的括号读音是不是"唱歌人的名字"（见 learnParenTags）。
            * 学到了要重扫一次：前面已经注过的行要按新判据重新切。
@@ -9126,6 +9291,8 @@
               externalState.key = null;
               externalState.index = null;
               externalState.loading = false;
+              externalState.url = "";
+              externalGen++;
               externalState.status = "等待获取";
               externalState.skipFile = true;
               rescan();
@@ -9151,6 +9318,8 @@
               externalState.key = null;
               externalState.index = null;
               externalState.loading = false;
+              externalState.url = "";
+              externalGen++;
               externalState.status = want ? "等待获取" : "";
               saveConfig();
               rescan();

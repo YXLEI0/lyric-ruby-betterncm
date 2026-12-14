@@ -54,6 +54,21 @@ function arg(name, fallback) {
 }
 const hasFlag = (name) => process.argv.includes(name);
 
+/*
+ * fetch 没有超时：接口卡住时整个生成脚本会一直挂着（CI / 手工跑都看不出卡在哪）。
+ * 和运行时那边一样加 AbortController，超时抛错，由调用方重试 / 记录。
+ */
+const FETCH_TIMEOUT_MS = 60000;
+async function fetchWithTimeout(url, init) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(url, Object.assign({}, init || {}, { signal: ctrl.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ---------------------------------------------------------------- 词表
 
 async function freqWords(top) {
@@ -68,7 +83,7 @@ async function freqWords(top) {
     for (const url of FREQ_URLS) {
       try {
         console.log("下载词频表：" + url);
-        const res = await fetch(url);
+        const res = await fetchWithTimeout(url);
         if (!res.ok) throw new Error("HTTP " + res.status);
         text = await res.text();
         break;
@@ -152,7 +167,7 @@ function buildPrompt(words) {
 }
 
 async function ask(words, key) {
-  const res = await fetch(API_URL, {
+  const res = await fetchWithTimeout(API_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
     body: JSON.stringify({

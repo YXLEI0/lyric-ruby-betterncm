@@ -525,6 +525,40 @@ console.log("[4.9/7] 汉字读音表");
   }
 }
 
+// ---------------------------------------------------------------- 4.10 英文常用词表
+//
+// enwords.js 是生成物（tools/build-enwords.js），规矩是"离线词典里已经有的不用收"，
+// 因为那些词根本走不到罗马音层。词典后来加了词而 enwords 没重新生成时，这里会露馅
+// （之前已经漂了 144 个词，CI 一直没发现）。
+
+console.log("[4.10/7] 英文常用词表");
+{
+  const ENW = path.join(SRC, "core", "enwords.js");
+  if (!fs.existsSync(ENW)) {
+    fail("缺少 src/core/enwords.js（跑 node tools/build-enwords.js）");
+  } else if (dict) {
+    let enw = null;
+    try {
+      enw = require(ENW);
+    } catch (e) {
+      fail("enwords.js 加载失败：" + e.message);
+    }
+    if (enw) {
+      const overlap = Object.keys(enw.words || {}).filter((w) =>
+        Object.prototype.hasOwnProperty.call(dict.words, w)
+      );
+      if (overlap.length) {
+        fail(
+          `enwords.js 里有 ${overlap.length} 个词已经在离线词典里（跑 node tools/build-enwords.js）：` +
+            overlap.slice(0, 8).join(", ")
+        );
+      } else {
+        ok(`英文常用词表 ${enw.count} 条，与离线词典无重复`);
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------- 5. 元信息一致性
 
 console.log("[5/7] 元信息与仓库地址");

@@ -813,7 +813,7 @@
 				// 词头是接尾語（〜風 的 風）时没资格当覆盖表的词头：它的读音属于前一个词
 				if (slice[0].pos_detail_1 === '接尾') continue;
 				const joined = slice.map((t) => t.surface_form).join('');
-				if (OVERRIDES[joined]) {
+				if (Object.prototype.hasOwnProperty.call(OVERRIDES, joined) && OVERRIDES[joined]) {
 					out.push({ surface_form: joined, reading: toKatakana(OVERRIDES[joined]) });
 					i += n - 1;
 					matched = true;
@@ -826,7 +826,9 @@
 			const prev = tokens[i - 1];
 			const next = tokens[i + 1];
 
-			const nk = NEXT_KANA_READINGS[tk.surface_form];
+			const nk = Object.prototype.hasOwnProperty.call(NEXT_KANA_READINGS, tk.surface_form)
+				? NEXT_KANA_READINGS[tk.surface_form]
+				: null;
 			if (nk && next && nk[0].test(next.surface_form)) {
 				out.push({ surface_form: tk.surface_form, reading: nk[1] });
 				continue;
@@ -837,7 +839,9 @@
 				continue;
 			}
 			// 数字 + 助数词整体注音。「二十日」会被切成 二 / 十 / 日，往前把连续的数词都收上来
-			const counter = COUNTERS[tk.surface_form];
+			const counter = Object.prototype.hasOwnProperty.call(COUNTERS, tk.surface_form)
+				? COUNTERS[tk.surface_form]
+				: null;
 			let k = out.length;
 			while (k > 0 && !out[k - 1].number && RE_NUMBER.test(out[k - 1].surface_form)) k--;
 			if (counter && k < out.length) {
@@ -917,7 +921,7 @@
 			 * （ふう），两者不是一回事。
 			 */
 			const isAffix = token.pos_detail_1 === '接尾';
-			let reading = (isAffix ? null : OVERRIDES[surface]) || token.reading;
+			let reading = (isAffix ? null : Object.prototype.hasOwnProperty.call(OVERRIDES, surface) ? OVERRIDES[surface] : null) || token.reading;
 			if (!reading || reading === '*') {
 				// 词典里没有读音（生僻字、外文夹杂等），原样输出
 				push(surface);

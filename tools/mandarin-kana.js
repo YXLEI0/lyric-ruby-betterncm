@@ -171,6 +171,12 @@ function syllableToKatakana(syllable) {
   if ("jqx".indexOf(ini) >= 0) {
     if (fin === "u") return row[U];
     if (fin === "ue") return row[U] + "エ";
+    /*
+     * juan / quan / xuan 同样是 üan（全 チュエン、选 シュエン、权 チュエン）。
+     * 以前漏了这一档，掉进 FINALS.uan = アン，生成 チュアン / シュアン / ジュアン，
+     * 全 / 选 / 卷 / 权 / 圈 / 券 这一批常用字全注错（运行时 pinyin 引擎按 ü 算的是 エン）。
+     */
+    if (fin === "uan") return row[U] + "エン";
   }
   // n / l 后面的 ü 走「イ段 + 小元音」：nü ニュ、lüe リュエ
   if ((ini === "n" || ini === "l") && fin.charAt(0) === "v") {

@@ -8813,3 +8813,119 @@ test("中文歌：数字按普通话逐位注（4 -> スー，半角 / 全角都
     "全角数字也认：" + JSON.stringify(pairs)
   );
 });
+
+test("逐字歌词：关掉振假名 / 中文注音时，单字词典兜底不许补出读音", async () => {
+  /*
+   * lineTokens 以前无论什么配置都调 fillGapReadings(text, toks, {dict: karaoke})：
+   * 关掉「振假名」时 extraTokens 返回 null，兜底却拿日语词典把每个汉字补上读音
+   * （关了还能看到假名）；中文行则补出日语读法（中文 我 → われ）。
+   * 兜底只属于日语句子、而且振假名开着才该走。
+   */
+  const karaoke = (line) =>
+    Array.from(line)
+      .map((c, i, all) => {
+        const t = c + (i < all.length - 1 ? " " : "");
+        return (
+          '<div class="rnp-karaoke-word is-cjk' + (i < all.length - 1 ? " end-with-space" : "") + '">' +
+          "<span>" + t + "</span>" +
+          '<span class="rnp-karaoke-word-filler">' + t + "</span></div>"
+        );
+      })
+      .join("");
+  const HTML = `<!doctype html><html><head></head><body>
+<div class="m-lyric">
+  <div class="rnp-lyrics-line" offset="0"><div class="rnp-lyrics-line-karaoke">${karaoke("舞台")}</div></div>
+  <div class="rnp-lyrics-line" offset="1000"><div class="rnp-lyrics-line-karaoke">${karaoke("我爱你")}</div></div>
+</div>
+</body></html>`;
+  const env = bootPlugin(HTML, {
+    config: { online: false, llmEnabled: false, externalUtaten: false, furigana: false, annotateHanzi: false },
+  });
+  await env.runLoad();
+  await sleep(700);
+
+  const rubies = Array.from(env.document.querySelectorAll(".rnp-lyrics-line-karaoke .wk-ruby"));
+  assert.deepStrictEqual(
+    rubies.map((r) => [r.childNodes[0].nodeValue, r.querySelector(".wk-rt").textContent]),
+    [],
+    "关了振假名 / 中文注音就不该再注：" + env.document.querySelector(".m-lyric").innerHTML
+  );
+  const diag = env.window.WK.diag();
+  assert.strictEqual(diag.tokens[0].text, "舞台", "行文本照旧：" + diag.tokens[0].text);
+});
+
+test("换歌（1.5 秒节流内）：新歌不用上一首的整首专属读音表", async () => {
+  /*
+   * `Disco No.39` 里 No 读 ナンバー（整首专属读音表）。换到别的歌、哪怕还在
+   * 1.5 秒的节流窗口里，也不许把上一首的表带过来——以前 songScopeAt 只在
+   * maybeExternal（外部网站开着）里清零，默认关着外网就永远不重置；
+   * 而且表变了之后已注上的行要 relabel，不能停在旧读音上。
+   */
+  const HTML = `<!doctype html><html><head></head><body>
+<div id="root">
+  <div class="m-playbar"><div class="words">
+    <span class="name"><a href="#">Disco No.39</a></span>
+    <span class="by"><a href="#">sasakure.UK</a></span>
+  </div></div>
+  <div class="m-lyric"><ul class="lyric">
+    <li class="line"><p>No.39 のディスコ</p></li>
+  </ul></div>
+</div></body></html>`;
+  const env = bootPlugin(HTML, { config: { online: false, llmEnabled: false, externalUtaten: false } });
+  await env.runLoad();
+  await sleep(200);
+  const p = env.document.querySelector("ul.lyric li p");
+  const getNo = () => {
+    const r = Array.from(p.querySelectorAll(".wk-ruby")).find((x) => x.childNodes[0].nodeValue === "No");
+    return r ? r.querySelector(".wk-rt").textContent : "";
+  };
+  assert.strictEqual(getNo(), "ナンバー", "这一首里 No 读 ナンバー：" + p.innerHTML);
+
+  // 换歌：播放栏标题变了（节流窗口内，不手动 rescan，靠 MutationObserver 那一轮）
+  env.document.querySelector(".m-playbar .words .name a").textContent = "別の歌";
+  await sleep(400);
+  assert.strictEqual(getNo(), "ノー", "换歌之后 No 要恢复 ノー，不许带上一首的表：" + p.innerHTML);
+});
+
+test("插件停用后双击符号不再被劫持（编辑器不弹、宿主的事件照常走）", async () => {
+  const HTML =
+    '<!doctype html><html><head></head><body><div class="m-lyric"><ul class="lyric">' +
+    '<li class="line"><p>ふらつっｂｂ</p></li>' +
+    "</ul></div></body></html>";
+  const env = bootPlugin(HTML, { config: { online: false, llmEnabled: false } });
+  env.window.WKFurigana.setTokenizer(fakeFuriganaTokenizer({}));
+  await env.runLoad();
+  await sleep(400);
+  const doc = env.document;
+  // 在设置面板里关掉「启用」（和真机走同一套 applyConfigChange）
+  const root = env.listeners.config[0]();
+  const el = root.querySelector('[data-k="enabled"]');
+  assert.ok(el, "设置面板里要有 enabled 开关");
+  el.checked = false;
+  el.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  await sleep(120);
+
+  const p = doc.querySelector("ul.lyric li p");
+  const walker = doc.createTreeWalker(p, 4, null, false);
+  let node = null;
+  while (walker.nextNode()) {
+    if ((walker.currentNode.nodeValue || "").indexOf("ｂｂ") >= 0) {
+      node = walker.currentNode;
+      break;
+    }
+  }
+  assert.ok(node, "要有 ｂｂ 的文本节点：" + p.innerHTML);
+  const at = node.nodeValue.indexOf("ｂｂ");
+  const range = doc.createRange();
+  range.setStart(node, at);
+  range.setEnd(node, at + 2);
+  const sel = env.window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  let seeks = 0;
+  env.window.addEventListener("dblclick", () => seeks++, true);
+  node.parentNode.dispatchEvent(new env.window.MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  await sleep(80);
+  assert.strictEqual(doc.querySelector("[data-wk-edit]"), null, "停用之后不许再弹编辑器");
+  assert.strictEqual(seeks, 1, "停用之后双击要还给宿主（跳到这句）");
+});

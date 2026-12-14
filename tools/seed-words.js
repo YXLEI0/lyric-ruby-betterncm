@@ -216,6 +216,12 @@ module.exports = [
    */
   { en: "yeah", kana: "イェイ" },
   { en: "yea", kana: "イェイ" },
+  /*
+   * `your`：reading.js 的人工例外表里写的是 ヨア（日语歌里唱的就是 ヨア），
+   * 但那张表排在词典层**后面**，而大模型生成的 seed-words-llm 里有一条
+   * your=ユア —— 词典永远先命中，例外表形同虚设。这里放进人工词表压住它。
+   */
+  { en: "your", kana: "ヨア" },
   { en: "yay", kana: "イェイ" },
   { en: "shoo", kana: "シュー" },
   { en: "gimme", kana: "ギミー" },

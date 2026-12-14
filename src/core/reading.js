@@ -1763,7 +1763,7 @@
   };
 
   /** "n't" 单独认：don't = do + n't、can't = ca + n't */
-  var RE_CONTRACTION_NT = /^([A-Za-z]+)n['\u2019\u02BC\uFF07]t$/;
+  var RE_CONTRACTION_NT = /^([A-Za-z]+)n['\u2019\u02BC\uFF07]t$/i;
   /** 其余缩写：词干 + 撇号 + 尾巴 */
   var RE_CONTRACTION = /^([A-Za-z]+)['\u2019\u02BC\uFF07](s|re|ll|d|ve|m)$/i;
 

@@ -6,7 +6,7 @@
  *      "片假名外来语 -> 英文原词"对照表反转来的真实外来语写法）；
  *   2. tools/seed-words-sekai.js —— 官方歌名读音（Project Sekai 主数据库里单个西文词的歌名）；
  *   3. tools/seed-words-learned.js —— 运行期沉淀；
- *   4. tools/seed-words-llm.js  —— 大模型按英文词频批量生成的读音（5519 条），
+ *   4. tools/seed-words-llm.js  —— 大模型按英文词频批量生成的读音（5518 条），
  *      由 tools/expand-dict-llm.js 生成，人工词表优先。
  *
  * 读音查找顺序见 core/reading.js：本词典 -> 罗马音切分 -> 英文音译规则
@@ -6890,7 +6890,7 @@
     "yorkshire": "ヨークシャー",
     "you": "ユー",
     "younger": "ヤンガー",
-    "your": "ユア",
+    "your": "ヨア",
     "yours": "ユアーズ",
     "yourself": "ユアセルフ",
     "youth": "ユース",

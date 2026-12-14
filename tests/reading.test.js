@@ -492,6 +492,25 @@ test("缩写：'s / 're / 'll / 'd / 've / 'm / n't 都要读对", () => {
   assert.strictEqual(r.read("zephyr's").kana.slice(-1), "ズ");
 });
 
+test("缩写：全大写的 n't 也要拆（WASN'T / DOESN'T / DIDN'T）", () => {
+  /*
+   * RE_CONTRACTION_NT 以前没有 /i：全大写的 WASN'T / DOESN'T / HASN'T 既不在整词表、
+   * 又进不了 n't 拆分，直接掉规则层 —— WASN'T 成了 ワサント（应为 ワズント）、
+   * DOESN'T 成了 ドエサント（应为 ダズント）、DIDN'T 成了 ディダント（应为 ディドント）。
+   */
+  const r = WK.createReader({ dict: { was: "ワズ", does: "ダズ", did: "ディド" } });
+  for (const [word, want] of [
+    ["wasn't", "ワズント"],
+    ["WASN'T", "ワズント"],
+    ["DOESN'T", "ダズント"],
+    ["DIDN'T", "ディドント"],
+  ]) {
+    const got = r.read(word);
+    assert.ok(got, word + " 应该读得出来");
+    assert.strictEqual(got.kana, want, word);
+  }
+});
+
 test("缩写的拆分与拼接（splitContraction / mergeContraction）", () => {
   const S = WK.splitContraction;
   assert.deepStrictEqual(S("you're"), { base: "you", suffix: "re", fixed: null });

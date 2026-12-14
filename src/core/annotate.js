@@ -2061,6 +2061,97 @@ function buildRuby(base, gloss, provisional, source, flat) {
       return tok;
     }
 
+    /**
+     * 就地改写一个 ruby 的读音 / 来源 / 暂定标记。
+     *
+     * 本体和逐字层的替身（`-filler` 里那份 clone）共用这一份：以前只遍历 rec.nodes，
+     * 而 rec.nodes 只收本体的 ruby —— 答案回来时本体换成新读音，替身还留着旧读音
+     * （正片叠底的那一层最显眼）。contextOf 取语境的口径见下面调用处的注释。
+     */
+    function relabelRuby(el, ctxText, host) {
+      if (!el || el.nodeType !== 1 || !el.classList || !el.classList.contains("wk-ruby")) return false;
+      // ruby 的第一个子节点就是底字（原文），拿它当查读音的词
+      var baseNode = el.firstChild;
+      if (!baseNode || baseNode.nodeType !== 3) return false;
+      var word = baseNode.nodeValue;
+      if (!word) return false;
+      var gloss = null;
+      var src = null;
+      try {
+        /*
+         * 语境要和注音时用的一致（那次用的是宿主的可见原文）——
+         * 换别的东西当语境会让缓存键对不上、白白重问一次。
+         */
+        var got = lookup(word, ctxText != null ? ctxText : contextOf(host, word), tokenAt(el, word));
+        if (typeof got === "string") {
+          gloss = got;
+        } else if (got && got.kana) {
+          gloss = got.kana;
+          src = got.source || null;
+        }
+      } catch (e) {
+        gloss = null;
+      }
+      if (!gloss) return false; // 还没结果：保持原样（这一条就是"不消失"的关键）
+      var changed = false;
+      var rt = el.querySelector(".wk-rt");
+      if (rt && rt.textContent !== gloss) {
+        rt.textContent = gloss;
+        changed = true;
+      }
+      // 来源变了（规则 -> 大模型）连类名一起换，不然"按来源着色"会一直显示旧颜色
+      if (src) setSourceClass(el, src);
+      /*
+       * 真结果回来了就把"暂定"标记去掉（样式上不再淡）。
+       * 判断依据交给上层：pending() 为假 = 这个词已经有确定结论。
+       */
+      if (el.classList.contains("wk-pending")) {
+        var stillPending = false;
+        if (pending) {
+          try {
+            /*
+             * 语境必须和注音那一刻（上面的 lookup）一致：两处都走 contextOf(host, word)。
+             * 用 visibleText(host) 的话，同一个词在"注入时"和"改写时"拿到两个不同的
+             * 缓存键（host 里还有同 <li> 的翻译层），大模型永远答"这个 key 没问过"，
+             * wk-pending 就再也摘不掉 —— 读音已经是模型的答案，颜色却一直淡着。
+             */
+            stillPending = !!pending(word, ctxText != null ? ctxText : contextOf(host, word), tokenAt(el, word));
+          } catch (e2) {
+            stillPending = false;
+          }
+        }
+        if (!stillPending) el.classList.remove("wk-pending");
+      }
+      return changed;
+    }
+
+    /**
+     * 把改写后的读音抄回 host.segs：ensureMirrors 在替身被重建时是按 segs 重抄的，
+     * segs 里还是旧读音的话，重建出来的替身又变回旧读音。
+     */
+    function syncHostSegs(hostEntry) {
+      if (!hostEntry || !hostEntry.wrap) return;
+      var segs = hostEntry.segs || [];
+      var rubies = [];
+      collectRubies(hostEntry.wrap, rubies);
+      var ri = 0;
+      for (var i = 0; i < segs.length; i++) {
+        var seg = segs[i];
+        if (!seg || !seg.rt) continue;
+        var el = rubies[ri++];
+        if (!el) continue;
+        var rt = el.querySelector(".wk-rt");
+        if (rt) seg.rt = rt.textContent;
+        seg.pending = el.classList.contains("wk-pending");
+        var cm = /(^|\s)wk-src-([a-z0-9]+)(\s|$)/i.exec(String(el.className || ""));
+        if (cm) {
+          seg.source = cm[2];
+        } else {
+          seg.source = "";
+        }
+      }
+    }
+
     function relabel() {
       var updated = 0;
       records.forEach(function (rec, node) {
@@ -2074,59 +2165,19 @@ function buildRuby(base, gloss, provisional, source, flat) {
          */
         var ctxText = rec.kind === "wrap" && rec.text != null ? rec.text : null;
         for (var i = 0; i < rec.nodes.length; i++) {
-          var el = rec.nodes[i];
-          if (!el || el.nodeType !== 1 || !el.classList || !el.classList.contains("wk-ruby")) continue;
-          // ruby 的第一个子节点就是底字（原文），拿它当查读音的词
-          var baseNode = el.firstChild;
-          if (!baseNode || baseNode.nodeType !== 3) continue;
-          var word = baseNode.nodeValue;
-          if (!word) continue;
-          var gloss = null;
-          var src = null;
-          try {
-            /*
-             * 语境要和注音时用的一致（那次用的是宿主的可见原文）——
-             * 换别的东西当语境会让缓存键对不上、白白重问一次。
-             */
-            var got = lookup(word, ctxText != null ? ctxText : contextOf(host, word), tokenAt(el, word));
-            if (typeof got === "string") {
-              gloss = got;
-            } else if (got && got.kana) {
-              gloss = got.kana;
-              src = got.source || null;
-            }
-          } catch (e) {
-            gloss = null;
+          if (relabelRuby(rec.nodes[i], ctxText, host)) updated++;
+        }
+        if (rec.kind === "wrap") {
+          // 替身（RNP 逐字层那层"亮起来"的副本）也要一起改
+          for (var mi = 0; rec.mirrors && mi < rec.mirrors.length; mi++) {
+            var m = rec.mirrors[mi];
+            if (!m || !m.wrap || !m.wrap.isConnected) continue;
+            var mlist = [];
+            collectRubies(m.wrap, mlist);
+            for (var mj = 0; mj < mlist.length; mj++) relabelRuby(mlist[mj], ctxText, host);
           }
-          if (!gloss) continue; // 还没结果：保持原样（这一条就是"不消失"的关键）
-          var rt = el.querySelector(".wk-rt");
-          if (rt && rt.textContent !== gloss) {
-            rt.textContent = gloss;
-            updated++;
-          }
-          // 来源变了（规则 -> 大模型）连类名一起换，不然"按来源着色"会一直显示旧颜色
-          if (src) setSourceClass(el, src);
-          /*
-           * 真结果回来了就把"暂定"标记去掉（样式上不再淡）。
-           * 判断依据交给上层：pending() 为假 = 这个词已经有确定结论。
-           */
-          if (el.classList.contains("wk-pending")) {
-            var stillPending = false;
-            if (pending) {
-              try {
-                /*
-                 * 语境必须和注音那一刻（上面的 lookup）一致：两处都走 contextOf(host, word)。
-                 * 用 visibleText(host) 的话，同一个词在"注入时"和"改写时"拿到两个不同的
-                 * 缓存键（host 里还有同 <li> 的翻译层），大模型永远答"这个 key 没问过"，
-                 * wk-pending 就再也摘不掉 —— 读音已经是模型的答案，颜色却一直淡着。
-                 */
-                stillPending = !!pending(word, ctxText != null ? ctxText : contextOf(host, word), tokenAt(el, word));
-              } catch (e) {
-                stillPending = false;
-              }
-            }
-            if (!stillPending) el.classList.remove("wk-pending");
-          }
+          // 底稿也要是最新的，否则替身被重建时又退回旧读音
+          for (var hi = 0; hi < (rec.hosts || []).length; hi++) syncHostSegs(rec.hosts[hi]);
         }
       });
       return updated;
@@ -3296,12 +3347,26 @@ function buildRuby(base, gloss, provisional, source, flat) {
       for (i = 0; i < rec.mirrors.length; i++) {
         var m = rec.mirrors[i];
         if (!m.el || !m.el.isConnected) continue;
-        if (m.wrap && m.wrap.parentNode === m.el) m.el.removeChild(m.wrap);
-        for (var q = 0; q < m.orig.length; q++) {
-          var o3 = m.orig[q];
-          if (!o3.node) continue;
-          if (o3.node.nodeValue === "") o3.node.nodeValue = o3.raw;
-          if (o3.node.parentNode !== m.el) m.el.appendChild(o3.node);
+        if (m.wrap && m.wrap.parentNode === m.el) {
+          m.el.removeChild(m.wrap);
+          for (var q = 0; q < m.orig.length; q++) {
+            var o3 = m.orig[q];
+            if (!o3.node) continue;
+            if (o3.node.nodeValue === "") o3.node.nodeValue = o3.raw;
+            if (o3.node.parentNode !== m.el) m.el.appendChild(o3.node);
+          }
+        } else {
+          /*
+           * 替身已经被框架重建过（wrap 不在里面了）：**一个字都不许往里塞**。
+           * 旧的文本节点跟着旧 wrap 一起脱链了，硬 append 回去会把上一句的
+           * 文字补进新替身里（`世界` 变成 `世界hello`）。只把还挂在替身里的
+           * 空节点按原值填回去。
+           */
+          for (var q2 = 0; q2 < m.orig.length; q2++) {
+            var o4 = m.orig[q2];
+            if (!o4.node || !o4.node.isConnected) continue;
+            if (o4.node.nodeValue === "" && o4.node.parentNode === m.el) o4.node.nodeValue = o4.raw;
+          }
         }
       }
     }
@@ -3330,6 +3395,17 @@ function buildRuby(base, gloss, provisional, source, flat) {
         seen += visibleText(h.wrap);
       }
       if (rec.text != null && seen !== rec.text) return false;
+      /*
+       * 底字没变不等于注音还在：宿主 / 别的插件会把 <ruby> 拆回纯文字（或用
+       * textContent 整个重建 wrap），visibleText 不数 <rt>，看起来完全"干净"。
+       * 老路径有 annotationsIntact 这一道闸，wrap 路径以前没查 ——
+       * 被拆掉之后永远判成 clean，这行的注音就再也回不来了。
+       */
+      if (rec.nodes && rec.nodes.length) {
+        for (var ni = 0; ni < rec.nodes.length; ni++) {
+          if (!rec.nodes[ni] || !rec.nodes[ni].isConnected) return false;
+        }
+      }
       return true;
     }
 

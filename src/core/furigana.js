@@ -1262,7 +1262,19 @@
   var romajiFillCache = new Map();
   var ROMAJI_FILL_MAX = 400;
   function derivedFromRomaji(s, toks, romaji) {
-    var key = s + "\u0001" + romaji;
+    /*
+     * 结果依赖的不只是原文和音译，还有**已经切出来的 token**（用户就地改的读音、
+     * 词典片段都在里面）—— 只拿 s + romaji 当键的话，用户改一处读音后重扫，
+     * 命中的还是改之前那份对齐结果（补出来的读音跟着旧 token 走）。
+     * 把 token 指纹一起算进键里（每条最多几百字，比对齐一次便宜得多）。
+     */
+    var fp = "";
+    for (var fpi = 0; fpi < (toks ? toks.length : 0); fpi++) {
+      var fpt = toks[fpi];
+      if (!fpt) continue;
+      fp += fpt.start + "," + fpt.end + "," + (fpt.kana || "") + (fpt.hide ? "h" : "") + (fpt.blank ? "b" : "") + ";";
+    }
+    var key = s + "\u0001" + romaji + "\u0001" + fp;
     var hit = romajiFillCache.get(key);
     if (hit !== undefined) return hit;
     var out = [];
@@ -1411,7 +1423,7 @@
    * 结论按字缓存（探一次要分词十来次，别每轮都做）。
    */
   var probeCache = new Map();
-  var PROBE_TAILS = ["く", "き", "る", "れ", "す", "つ", "う", "い", "む"];
+  var PROBE_TAILS = ["く", "き", "る", "れ", "ぬ", "す", "つ", "う", "い", "む"];
   function probeKanjiReading(ch) {
     if (!ch) return null;
     if (probeCache.has(ch)) return probeCache.get(ch);

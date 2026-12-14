@@ -29,8 +29,14 @@ const SOURCES = [
   "https://cdn.jsdelivr.net/gh/first20hours/google-10000-english@master/google-10000-english.txt",
   "https://raw.githubusercontent.com/first20hours/google-10000-english/master/google-10000-english.txt",
 ];
+/** 下载过的词表缓存在这里（和 expand-dict-llm 用同一份：离线也能重新生成） */
+const CACHE = path.join(__dirname, ".cache", "google-10000-english.txt");
 
 async function fetchList() {
+  if (fs.existsSync(CACHE)) {
+    console.log("用缓存的词表：" + path.relative(ROOT, CACHE));
+    return fs.readFileSync(CACHE, "utf8");
+  }
   let lastErr = null;
   for (const url of SOURCES) {
     try {

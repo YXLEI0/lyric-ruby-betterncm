@@ -2282,6 +2282,9 @@
     // 给测试翻表用
     SIGNALS: SIGNALS,
     EN_COMMON: EN_COMMON,
+    // tools/promote-learned.js 靠它把"英外同形异音"的词挡在沉淀表门外
+    // （以前它读 langs.HOMOGRAPH 读到的是 undefined，过滤集静默为空）
+    HOMOGRAPH: HOMOGRAPH,
     foldAscii: foldAscii,
     bare: bare,
   };

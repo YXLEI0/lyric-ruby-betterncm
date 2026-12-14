@@ -251,3 +251,26 @@ test("gtx 形状的响应也能解析", async () => {
   assert.strictEqual(corrector.lookup("clover"), "クローバー");
   assert.ok(calls.length >= 1, "应该真的发过请求");
 });
+
+test("一批失败之后，队列里还没取的词也要接着发（不能一直挂着 isWaiting）", async () => {
+  /*
+   * 一次只取 50 个词。超过 50 个时剩下的留在 queue 里；第一批失败的分支
+   * 以前只把这一批记成"查过、没有"就 return 了，没接着排 —— 剩下的词
+   * isWaiting 永远是 true（层序里排在规则前面），那些词就永远不落到规则层。
+   */
+  const ctx = loadCore();
+  const c = makeCorrector(ctx, { reply: () => new Error("HTTP 500") });
+  const words = [];
+  for (let i = 0; i < 60; i++) {
+    const w = "zzword" + i;
+    words.push(w);
+    c.corrector.lookup(w);
+  }
+  await sleep(1600);
+  assert.ok(c.calls.length >= 1, "第一批要真的发过请求");
+  assert.strictEqual(c.corrector.isWaiting(words[55]), true, "剩下那批还在队列里等着");
+  const before = c.calls.length;
+  await sleep(1600);
+  assert.ok(c.calls.length > before, "剩下的词也要接着发，不能一直吊着");
+  assert.strictEqual(c.corrector.isWaiting(words[55]), false, "失败之后就要放行给规则层");
+});

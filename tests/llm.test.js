@@ -73,6 +73,7 @@ function makeClient(ctx, opts) {
     // 测试用的旋钮：退避起点 / 批大小（要看"退避结束后自己重试"不能真等 60 秒）
     cooldownMs: opts.cooldownMs,
     batchSize: opts.batchSize,
+    onUsage: opts.onUsage,
     log: function () {},
     onStatus: function (m) {
       statuses.push(m);
@@ -1126,4 +1127,91 @@ test("自检成功时把实际用的地址一起报出来", async () => {
   const r = await client.test();
   assert.strictEqual(r.ok, true);
   assert.ok(r.message.indexOf("https://api.example.com/chat/completions") >= 0, r.message);
+});
+
+test("retryMisses 重建条目时带上 opts / extra（中文多音字、日语汉字）", async () => {
+  /*
+   * 以前 retryMisses 只按缓存键拼回 {key, word, context}，把 opts 和 extra 丢了：
+   *   - 中文多音字：请求里没了候选表，模型可以随便给一个读音；
+   *   - 日语汉字（kind:"ja"）：答案可以是平假名这条判据没了，平假名答案会被拒。
+   */
+  const ctx = loadCore();
+  let first = true;
+  const c = makeClient(ctx, {
+    reply: () => {
+      if (first) {
+        first = false;
+        return { "1": "ヨウ" }; // 不在候选里的答案 → miss
+      }
+      return { "1": "ハン" };
+    },
+  });
+
+  c.client.lookup("行", "银行", ["ハン", "シン"]);
+  await c.client.flush();
+  assert.strictEqual(c.client.stats().missesCached, 1, "不在候选里的答案要记 miss");
+  assert.deepStrictEqual(c.calls[0].items[0].opts, ["ハン", "シン"], "第一次请求要带候选");
+
+  assert.strictEqual(c.client.retryMisses(), 1);
+  c.client.lookup("行", "银行", ["ハン", "シン"]);
+  await c.client.flush();
+  assert.strictEqual(c.calls.length, 2, "重试要真的再发一次");
+  assert.deepStrictEqual(c.calls[1].items[0].opts, ["ハン", "シン"], "重试请求也要带候选：" + JSON.stringify(c.calls[1].items));
+
+  // 日语汉字的那一条：extra.kind === "ja" 也要跟着回来
+  const ctx2 = loadCore();
+  let first2 = true;
+  const c2 = makeClient(ctx2, {
+    reply: () => {
+      if (first2) {
+        first2 = false;
+        return { "1": "XYZ" }; // 不是假名 → miss
+      }
+      return { "1": "し" }; // 平假名：只有 kind:"ja" 才收
+    },
+  });
+  c2.client.lookup("死", "死にたい", null, { kind: "ja" });
+  await c2.client.flush();
+  assert.strictEqual(c2.client.stats().missesCached, 1);
+  assert.strictEqual(c2.client.retryMisses(), 1);
+  c2.client.lookup("死", "死にたい", null, { kind: "ja" });
+  await c2.client.flush();
+  assert.strictEqual(c2.calls[1].items[0].kind, "ja", "重试请求要保留 ja 标记：" + JSON.stringify(c2.calls[1].items));
+  assert.strictEqual(c2.client.peek("死"), "し", "日语汉字允许平假名答案");
+});
+
+test("按词回的回答在非拉丁文字上也能对上（西里尔 / 希腊）", async () => {
+  /*
+   * byWordKey 以前用 k.toLowerCase().replace(/[^a-z]/g, "") 归一化：
+   * 西里尔 / 希腊词的键全变成空串，模型按词回的答案一个也对不上，
+   * 整批被当成"响应形状异常"失败重试（这个形状的兜底其实对它们一直失效）。
+   */
+  const ctx = loadCore();
+  const c = makeClient(ctx, { reply: (words) => ({ [words[0]]: "アナスタシヤ" }) });
+  c.client.lookup("Анастасия", "Анастасия");
+  await c.client.flush();
+  assert.strictEqual(c.calls.length, 1);
+  assert.strictEqual(c.client.lookup("Анастасия", "Анастасия"), "アナスタシヤ", "按词回的答案要收下");
+  assert.strictEqual(c.client.stats().failures, 0, "不该按形状异常处理失败");
+});
+
+test("响应形状异常只记一次失败用量，不重复记成功", async () => {
+  /*
+   * 成功用量以前写在 applyBatch 之前，而 applyBatch 对"多包一层"的形状会 throw：
+   * 同一个 HTTP 请求会被记成 2 次请求（1 成功 + 1 失败），词数 / 字符数也翻倍。
+   */
+  const ctx = loadCore();
+  const usages = [];
+  const c = makeClient(ctx, {
+    reply: () => '{"readings":{"1":"ハロー"}}',
+    cooldownMs: 1,
+    onUsage: (fields) => usages.push(fields),
+  });
+  c.client.lookup("hello", "hello world");
+  await c.client.flush();
+  const okRecs = usages.filter((u) => u.ok);
+  const failRecs = usages.filter((u) => u.failures);
+  assert.strictEqual(okRecs.length, 0, "形状异常不算成功：" + JSON.stringify(usages));
+  assert.strictEqual(failRecs.length, 1, "只记一次失败：" + JSON.stringify(usages));
+  assert.strictEqual(failRecs[0].requests, 1, "一次请求只算一次：" + JSON.stringify(usages));
 });

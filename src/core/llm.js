@@ -445,11 +445,24 @@
           if (!rec || typeof rec.t !== "number") continue;
           if (now - rec.t > CACHE_TTL_MS) continue;
           if (rec.miss === true) {
+            /*
+             * 连同 opts / extra 一起读回来：重试这条 miss 时（retryMisses）
+             * 还要靠它们把"中文多音字只收候选里的"和"日语汉字要平假名"这两条判据带上，
+             * 丢了就会重问一次仍然被拒（或者放进不该收的发音）。
+             */
+            var oOpts = Array.isArray(rec.opts)
+              ? rec.opts.filter(function (x) { return typeof x === "string"; }).slice(0, 12)
+              : null;
+            var oExtra = rec.extra && typeof rec.extra === "object" && typeof rec.extra.kind === "string"
+              ? { kind: rec.extra.kind }
+              : null;
             out[key] = {
               miss: true,
               said: typeof rec.said === "string" ? rec.said : "",
               why: typeof rec.why === "string" ? rec.why : "",
               at: typeof rec.at === "number" ? rec.at : rec.t,
+              opts: oOpts,
+              extra: oExtra,
             };
           } else if (
             typeof rec.k === "string" &&
@@ -486,9 +499,16 @@
     }
 
     function writeCacheNow() {
-      dirty = false;
+      /*
+       * 脏标记只在真的写进去之后才清：localStorage 配额满 / 隐私模式下 setItem 会抛，
+       * 以前开头就先清掉了，这一批拿到的词条和 miss 就只剩内存里那一份（重启即丢）。
+       * 这和 core/correct.js 那边修过的是同一个坑。
+       */
       try {
-        if (typeof localStorage === "undefined") return;
+        if (typeof localStorage === "undefined") {
+          dirty = false;
+          return;
+        }
         var now = Date.now();
         var entries = [];
         mem.forEach(function (rec, word) {
@@ -498,8 +518,11 @@
            * 就过不了 loadCache 的片假名判据，重启即丢。
            */
           var entry;
-          if (rec.miss === true) entry = { miss: true, t: now, said: rec.said || "", why: rec.why || "" };
-          else if (rec.ja === true) entry = { k: rec.k, t: now, ja: true };
+          if (rec.miss === true) {
+            entry = { miss: true, t: now, said: rec.said || "", why: rec.why || "" };
+            if (rec.opts) entry.opts = rec.opts;
+            if (rec.extra) entry.extra = rec.extra;
+          } else if (rec.ja === true) entry = { k: rec.k, t: now, ja: true };
           else entry = { k: rec.k, t: now };
           entries.push([word, entry]);
         });
@@ -507,7 +530,9 @@
         var obj = {};
         for (var i = 0; i < entries.length; i++) obj[entries[i][0]] = entries[i][1];
         localStorage.setItem(CACHE_KEY, JSON.stringify(obj));
+        dirty = false;
       } catch (e) {
+        dirty = true;
         log("大模型缓存写入失败（配额？）：" + (e && e.message));
       }
     }
@@ -568,6 +593,25 @@
       var w = keyOf(word);
       if (!w) return "";
       return w + "\u0000" + contextKey(line);
+    }
+
+    /**
+     * 模型回答里"按词回"那一种形状（{"walk":"ウォーク"}）的键归一化。
+     *
+     * 口径和 keyOf 一致（小写、去变音、只留要注音的字母，但不截长度）：
+     * 以前这里只留 a-z，西里尔 / 希腊 / 汉字 / 谚文词的键全变成空串 ——
+     * 模型按词回的答案一个也对不上，整批被当成"响应形状异常"失败重试。
+     */
+    function echoKey(word) {
+      var raw = String(word == null ? "" : word).trim().toLowerCase();
+      try {
+        if (typeof raw.normalize === "function") raw = raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      } catch (e) {
+        /* 引擎不支持就按原样往下走 */
+      }
+      return raw
+        .replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, "")
+        .replace(/[^a-z\u0370-\u03FF\u0400-\u04FF\u1F00-\u1FFF\u4E00-\u9FFF\uAC00-\uD7A3]/g, "");
     }
 
     function canAsk() {
@@ -732,6 +776,14 @@
             partial = true;
             log("模型的回答不是完整 JSON（可能被截断），抢救出 " + Object.keys(obj).length + " 条");
           }
+          /*
+           * 先把回答应用到批次上，再记"成功用量"。
+           *
+           * applyBatch 遇到"响应的形状不对"（比如整体多包了一层）会 throw，
+           * 由外层 catch 交给 fail() 记一次失败。以前成功用量写在前头，
+           * 同一个 HTTP 请求会被记成 2 次请求：1 次成功 + 1 次失败，words/chars 也翻倍。
+           */
+          applyBatch(batch, obj, partial);
           // 记 token：接口给了 usage 就用它，没给就只记次数
           var u = data && data.usage;
           onUsage({
@@ -742,7 +794,6 @@
             promptTokens: u && typeof u.prompt_tokens === "number" ? u.prompt_tokens : 0,
             completionTokens: u && typeof u.completion_tokens === "number" ? u.completion_tokens : 0,
           });
-          applyBatch(batch, obj, partial);
           return true;
         })
         .catch(function (err) {
@@ -786,7 +837,7 @@
         var v = obj[rawKey];
         var k = String(rawKey).trim();
         if (/^\d+$/.test(k)) byIndex[k] = v;
-        else byWordKey[k.toLowerCase().replace(/[^a-z]/g, "")] = v;
+        else byWordKey[echoKey(k)] = v;
       }
       /*
        * 形状兜底：回的是合法 JSON、但整体多包了一层（`{"readings":{"1":"ハロー"}}`）
@@ -796,7 +847,7 @@
        */
       var matchedAny = false;
       for (var mi = 0; mi < batch.length; mi++) {
-        if (byIndex[String(mi + 1)] !== undefined || byWordKey[batch[mi].word] !== undefined) {
+        if (byIndex[String(mi + 1)] !== undefined || byWordKey[echoKey(batch[mi].word)] !== undefined) {
           matchedAny = true;
           break;
         }
@@ -807,7 +858,7 @@
       for (var i = 0; i < batch.length; i++) {
         var item = batch[i];
         var v2 = byIndex[String(i + 1)];
-        if (v2 === undefined) v2 = byWordKey[item.word];
+        if (v2 === undefined) v2 = byWordKey[echoKey(item.word)];
         var said = typeof v2 === "string" ? v2.replace(/\s+/g, "").trim() : "";
         /*
          * 判这个答案收不收，并且把拒绝原因和模型原话一起记下来。
@@ -890,7 +941,15 @@
            * 所以除了记原因，还提供 retryMisses()（设置面板「重试没结果的词」）
            * 把这类条目清掉重问。
            */
-          mem.set(item.key, { miss: true, said: said, why: why, at: Date.now() });
+          mem.set(item.key, {
+            miss: true,
+            said: said,
+            why: why,
+            at: Date.now(),
+            // 重试时还要用：中文多音字的候选限制、日语汉字的平假名判据
+            opts: item.opts || null,
+            extra: item.extra || null,
+          });
           wanted.delete(item.key); // 模型明确给不出也是结论，别再补问
           stats.misses++;
           if (why === "没通过首音校验") stats.rejected++;
@@ -1312,12 +1371,12 @@
        */
       retryMisses: function () {
         var removed = 0;
-        var keys = [];
+        var recs = [];
         mem.forEach(function (rec, key) {
-          if (rec && rec.miss === true) keys.push(key);
+          if (rec && rec.miss === true) recs.push({ key: key, opts: rec.opts || null, extra: rec.extra || null });
         });
-        for (var i = 0; i < keys.length; i++) {
-          mem.delete(keys[i]);
+        for (var i = 0; i < recs.length; i++) {
+          mem.delete(recs[i].key);
           removed++;
         }
         rejects = [];
@@ -1329,14 +1388,29 @@
          * miss 清掉之后要重新排队：这一类词是"问过但没收下"，mem 里刚被删掉，
          * 而注音层不会再主动 lookup 它们 —— 不在这里补问，那个词还是黄的
          * （点「重试没结果的词」期待的正是"现在就再问一遍"）。
+         *
+         * 重建 wanted 条目时把 opts / extra 带上：中文多音字的"只收候选里的"、
+         * 日语汉字的"答案可以是平假名"都靠它们，丢了重问也是白问。
          */
         if (canAsk()) {
-          for (var r = 0; r < keys.length; r++) {
-            var w = wanted.get(keys[r]);
+          for (var r = 0; r < recs.length; r++) {
+            var key = recs[r].key;
+            var w = wanted.get(key);
             if (!w) {
-              var parts = keys[r].split("\u0000");
-              w = { key: keys[r], word: parts[0], context: parts.slice(1).join("\u0000"), tries: 0, lastAt: 0 };
-              wanted.set(keys[r], w);
+              var parts = key.split("\u0000");
+              w = {
+                key: key,
+                word: parts[0],
+                context: parts.slice(1).join("\u0000"),
+                opts: recs[r].opts,
+                extra: recs[r].extra,
+                tries: 0,
+                lastAt: 0,
+              };
+              wanted.set(key, w);
+            } else {
+              if (!w.opts && recs[r].opts) w.opts = recs[r].opts;
+              if (!w.extra && recs[r].extra) w.extra = recs[r].extra;
             }
             w.tries = 0;
             w.lastAt = 0;

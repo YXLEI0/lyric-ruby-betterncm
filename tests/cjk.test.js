@@ -122,6 +122,29 @@ test("汉字表：歌词里最常见的那些字读音要对", () => {
   assert.strictEqual(HANZI.kana["\u9FFF"], undefined);
 });
 
+test("汉字表：j/q/x 后面的 uan 是 üan（全 チュエン、选 シュエン、权 チュエン）", () => {
+  /*
+   * tools/mandarin-kana.js 的 j/q/x 分支以前只特判了 u 和 ue，漏了 uan：
+   * 于是 全/选/卷/权/圈/券/宣/泉 这批常用字全按 FINALS.uan 拼成 チュアン / シュアン，
+   * 而运行时 pinyin 引擎（core/langs.js）按 ü 算的是 エン —— 两边不一致。
+   */
+  for (const [ch, want] of [
+    ["全", "チュエン"],
+    ["选", "シュエン"],
+    ["卷", "ジュエン"],
+    ["权", "チュエン"],
+    ["圈", "チュエン"],
+    ["券", "チュエン"],
+    ["宣", "シュエン"],
+    ["泉", "チュエン"],
+    // ch/zh 后面的 uan 是实打实的 uan，不能跟着改错
+    ["窗", "チュアン"],
+    ["传", "チュアン"],
+  ]) {
+    assert.strictEqual(HANZI.kana[ch], want, ch);
+  }
+});
+
 test("扫描：汉字一个字一个词、位置对", () => {
   CJK.configure({ hanzi: HANZI, hangul: HANGUL });
   const text = "我爱 Rainie Love";

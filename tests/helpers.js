@@ -14,8 +14,21 @@ const { after } = require("node:test");
 const ROOT = path.join(__dirname, "..");
 const SRC = path.join(ROOT, "src");
 
-/** 按 manifest 顺序注入的核心模块（加文件时这里和 manifest 一起改） */
-const CORE_FILES = ["core/letters.js", "core/dict.js", "core/kanji-readings.js", "core/enwords.js", "core/hanzi.js", "core/hangul.js", "core/cjk.js", "core/cn-line.js", "core/external.js", "core/rnp.js", "core/numbers.js", "core/furigana.js", "core/reading.js", "core/loan.js", "core/songs.js", "core/langs.js", "core/correct.js", "core/llm.js", "core/usage.js", "core/learn.js", "core/annotate.js"];
+/**
+ * 按 manifest 顺序注入的核心模块。
+ *
+ * 以前是手抄的一份清单（加文件时要记得两处都改）：manifest 里加了新模块而这里没加，
+ * 单测就注入不到它；这里加了而 manifest 没加，又会掩盖注入顺序的错。现在直接从
+ * manifest 读：只取 Main 的注入项，跳过 vendor/ 和 main.js（那几份测试各自按需加载）。
+ */
+function coreFilesFromManifest() {
+  const manifest = JSON.parse(fs.readFileSync(path.join(SRC, "manifest.json"), "utf8"));
+  const list = (manifest.injects && manifest.injects.Main) || [];
+  return list
+    .map((it) => (it && typeof it.file === "string" ? it.file : ""))
+    .filter((f) => f && f.indexOf("vendor/") !== 0 && f !== "main.js");
+}
+const CORE_FILES = coreFilesFromManifest();
 
 /** 第三方底座（按需注入：只有振假名的测试需要） */
 const VENDOR_FILES = ["vendor/furigana.js"];

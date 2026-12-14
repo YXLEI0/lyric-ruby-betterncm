@@ -970,3 +970,54 @@ test("跨格的词：负的推迟（已经开唱）也要能读出整组时长",
     "整组 400ms（负数推迟也要算进去）：" + filler.getAttribute("style")
   );
 });
+
+test("逐字层替身（filler）的注音要跟着 relabel 一起改，重建用的 segs 也要更新", () => {
+  /*
+   * rec.nodes 只收本体的 ruby，替身（-filler）里那份 clone 不在里面：
+   * 答案回来时本体换成新读音，替身还留着旧读音（亮起来的那层最显眼）。
+   * 而且 ensureMirrors 重建替身时按 host.segs 重抄，segs 里还是旧 rt 就又回去了。
+   */
+  const ctx = newCtx(`<!doctype html><html><body>
+<ul class="lyric"><li class="line"><div class="rnp-karaoke-word"><span>clover </span><span class="rnp-karaoke-word-filler">clover </span></div></li></ul>
+</body></html>`);
+  let kana = "クローバー";
+  const ann = ctx.WKAnnotate.createAnnotator({
+    document: ctx.document,
+    lookup: function () {
+      return { kana: kana, source: "dict" };
+    },
+    annotateAll: true,
+    log: function () {},
+  });
+  ann.pass();
+  const filler = ctx.document.querySelector(".rnp-karaoke-word-filler");
+  const main = ctx.document.querySelector(".rnp-karaoke-word > span:not(.rnp-karaoke-word-filler)");
+  assert.ok(filler.querySelector(".wk-ruby"), "替身要有一份注音：" + filler.innerHTML);
+  assert.strictEqual(filler.querySelector(".wk-rt").textContent, "クローバー");
+  assert.strictEqual(main.querySelector(".wk-rt").textContent, "クローバー");
+
+  kana = "クローバ";
+  ann.relabel();
+  assert.strictEqual(main.querySelector(".wk-rt").textContent, "クローバ", "本体先改");
+  assert.strictEqual(filler.querySelector(".wk-rt").textContent, "クローバ", "替身也要改：" + filler.innerHTML);
+});
+
+test("wrap 里的 ruby 被拆回文字之后要能重注（底字没变也不能当成干净）", () => {
+  /*
+   * wrapClean 以前只对底字（visibleText，不含 rt）：别人把每个 <ruby> 换成它的
+   * 第一个子文本（或整个 wrap 重建）之后，底字一字不差、结构也完好，于是永远
+   * 判成 clean，整行注音就再也不会回来。老路径有 annotationsIntact 这道闸，
+   * wrap 路径补上同一道。
+   */
+  const ctx = newCtx();
+  const ann = makeAnnotator(ctx);
+  ann.pass();
+  const p = ctx.document.querySelectorAll("ul.lyric li p")[0];
+  const had = p.querySelectorAll(".wk-ruby").length;
+  assert.ok(had > 0, "前提：先注上了：" + p.innerHTML);
+  for (const rb of [...p.querySelectorAll(".wk-ruby")]) rb.replaceWith(rb.firstChild);
+  assert.strictEqual(p.querySelectorAll(".wk-ruby").length, 0, "前提：ruby 被拆掉了");
+
+  ann.pass();
+  assert.ok(p.querySelectorAll(".wk-ruby").length > 0, "被拆掉的注音要补回来：" + p.innerHTML);
+});
