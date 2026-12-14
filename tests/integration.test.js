@@ -8929,3 +8929,38 @@ test("插件停用后双击符号不再被劫持（编辑器不弹、宿主的�
   assert.strictEqual(doc.querySelector("[data-wk-edit]"), null, "停用之后不许再弹编辑器");
   assert.strictEqual(seeks, 1, "停用之后双击要还给宿主（跳到这句）");
 });
+
+test("括号读音的底字只圈最后一个词：何故か感情（こころ）只注 感情", async () => {
+  /*
+   * 真机（用户报「括号注音覆盖太激进」）：
+   *   `何故か感情（こころ）がただ騒ぎ続けていた` —— こころ 以前盖住整个 何故か感情；
+   *   `浅い悪夢（ゆめ）なら全て許せたのに` —— ゆめ 以前盖住整个 浅い悪夢。
+   */
+  const HTML = `<!doctype html><html><head></head><body>
+<div class="m-lyric"><ul class="lyric">
+  <li class="line"><p>何故か感情（こころ）がただ騒ぎ続けていた</p></li>
+  <li class="line"><p>浅い悪夢（ゆめ）なら全て許せたのに</p></li>
+</ul></div></body></html>`;
+  const env = bootPlugin(HTML, { config: { online: false, llmEnabled: false, externalUtaten: false } });
+  env.window.WKFurigana.setTokenizer(
+    fakeFuriganaTokenizer({ 何故: "ナゼ", 感情: "カンジョウ", 騒: "サワ", 続: "ツヅ", 浅: "アサ", 悪夢: "アクム", 全: "スベ", 許: "ユル" })
+  );
+  await env.runLoad();
+  await sleep(600);
+
+  const ps = env.document.querySelectorAll("ul.lyric li p");
+  const pairsOf = (p) =>
+    Array.from(p.querySelectorAll(".wk-ruby")).map((r) => [r.childNodes[0].nodeValue, r.querySelector(".wk-rt").textContent]);
+  assert.deepStrictEqual(
+    pairsOf(ps[0]),
+    [["何故", "なぜ"], ["感情", "こころ"], ["騒", "さわ"], ["続", "つづ"]],
+    "括号只注 感情：" + ps[0].innerHTML
+  );
+  assert.deepStrictEqual(
+    pairsOf(ps[1]),
+    [["浅", "あさ"], ["悪夢", "ゆめ"], ["全", "すべ"], ["許", "ゆる"]],
+    "括号只注 悪夢：" + ps[1].innerHTML
+  );
+  const hidden = Array.from(env.document.querySelectorAll("ul.lyric .wk-hide")).map((h) => h.textContent);
+  assert.deepStrictEqual(hidden, ["（こころ）", "（ゆめ）"], "括号照样藏起来：" + env.document.querySelector("ul.lyric").innerHTML);
+});

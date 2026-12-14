@@ -1089,3 +1089,91 @@ test("括号里跟着唱的拟声 / 耳语（ぱふぱふ・じいいい・ド�
     "长音符 ー 不许当成非假名把底字削掉（ハート 不能只剩 ト）：" + JSON.stringify(pairs("君のハート（ハート）"))
   );
 });
+
+test("括号读音的底字不许圈进前一个词（何故か感情（こころ）只注 感情、浅い悪夢（ゆめ）只注 悪夢）", async () => {
+  /*
+   * 用户报「括号注音覆盖太激进」：
+   *   `何故か感情（こころ）がただ騒ぎ続けていた` → こころ 原来盖住整个 何故か感情
+   *   `浅い悪夢（ゆめ）なら全て許せたのに` → ゆめ 原来盖住整个 浅い悪夢
+   * 括号标的是最后那个汉字词。开头那截假名（もう一回 的 もう）以前会削，但
+   * "汉字 + 假名 + 汉字"夹在中间的（浅い悪夢 / 何故か感情 / 終わらない歌）不会 ——
+   * 现在按「结尾是汉字、前面还能切」再收窄一次。
+   *
+   * 送假名夹在汉字中间的词靠词典读音守住：`落ち葉（おちば）`、`食べ物（たべもの）`、
+   * `見た目（みため）` 拼的是整个词，不能削成 葉 / 物 / 目。
+   */
+  const ctx = newWindow();
+  const W = ctx.window;
+  loadScripts(ctx.dom, [VENDOR_KUROMOJI].concat(VENDOR_FILES));
+  W.betterncm = {
+    fs: {
+      readFile(p) {
+        const buf = fs.readFileSync(p);
+        const u8 = new W.Uint8Array(buf.length);
+        u8.set(buf);
+        return u8.buffer;
+      },
+    },
+  };
+  W.WKFurigana.configure({ dicPath: path.join(ROOT, "vendor", "dict") });
+  W.WKFurigana.load(() => {});
+  await new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      if (W.WKFurigana.ready()) {
+        clearInterval(timer);
+        resolve(true);
+      } else if (Date.now() - t0 > 30000) {
+        clearInterval(timer);
+        reject(new Error("词典加载超时"));
+      }
+    }, 50);
+  });
+
+  const pairs = (s2) => Array.from(W.WKFurigana.tokens(s2) || [], (t) => [t.text, t.kana || (t.hide ? "HIDE" : "")]);
+
+  assert.deepStrictEqual(
+    pairs("何故か感情（こころ）がただ騒ぎ続けていた"),
+    [["何故", "なぜ"], ["感情", "こころ"], ["（こころ）", "HIDE"], ["騒", "さわ"], ["続", "つづ"]],
+    "括号只管 感情：" + JSON.stringify(pairs("何故か感情（こころ）がただ騒ぎ続けていた"))
+  );
+  assert.deepStrictEqual(
+    pairs("浅い悪夢（ゆめ）なら全て許せたのに"),
+    [["浅", "あさ"], ["悪夢", "ゆめ"], ["（ゆめ）", "HIDE"], ["全", "すべ"], ["許", "ゆる"]],
+    "括号只管 悪夢：" + JSON.stringify(pairs("浅い悪夢（ゆめ）なら全て許せたのに"))
+  );
+  assert.deepStrictEqual(
+    pairs("終わらない歌（うた）"),
+    [["終", "お"], ["歌", "うた"], ["（うた）", "HIDE"]],
+    "括号只管 歌：" + JSON.stringify(pairs("終わらない歌（うた）"))
+  );
+
+  // 送假名夹在汉字中间的词：括号拼的是整个词的标准读音，不收窄
+  assert.deepStrictEqual(
+    pairs("落ち葉（おちば）"),
+    [["落ち葉", "おちば"], ["（おちば）", "HIDE"]],
+    "落ち葉 不能削成 葉：" + JSON.stringify(pairs("落ち葉（おちば）"))
+  );
+  assert.deepStrictEqual(
+    pairs("食べ物（たべもの）"),
+    [["食べ物", "たべもの"], ["（たべもの）", "HIDE"]],
+    "食べ物 不能削成 物：" + JSON.stringify(pairs("食べ物（たべもの）"))
+  );
+  assert.deepStrictEqual(
+    pairs("見た目（みため）"),
+    [["見た目", "みため"], ["（みため）", "HIDE"]],
+    "見た目 不能削成 目：" + JSON.stringify(pairs("見た目（みため）"))
+  );
+  // 整段念的照旧（特例表）：怒れる人 不能被削成 人
+  assert.deepStrictEqual(
+    pairs("怒れる人（ランゲラー）"),
+    [["怒れる人", "ランゲラー"], ["（ランゲラー）", "HIDE"]],
+    "整段念的短语照旧：" + JSON.stringify(pairs("怒れる人（ランゲラー）"))
+  );
+  // 括号里是 感情 的标准读音：底字同样只到 感情，不能圈进 何故か
+  assert.deepStrictEqual(
+    pairs("何故か感情（かんじょう）"),
+    [["何故", "なぜ"], ["感情", "かんじょう"], ["（かんじょう）", "HIDE"]],
+    "标准读音只管 感情：" + JSON.stringify(pairs("何故か感情（かんじょう）"))
+  );
+});

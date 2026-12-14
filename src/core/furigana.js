@@ -345,6 +345,29 @@
     }
     if (!base) return { base: run, start: runStart };
     /*
+     * 底字里**夹着假名的前一个词**也会被圈进来（用户报的"覆盖太激进"）：
+     *   `浅い悪夢（ゆめ）` → 应该只注 悪夢，不是 浅い悪夢
+     *   `何故か感情（こころ）` → 应该只注 感情，不是 何故か感情
+     * 判据和左边那截假名一样：结尾是汉字 / 符号、前面还能再切的时候，取最后那一段。
+     *
+     * 但送假名夹在汉字中间的词不能切：`落ち葉（おちば）`、`食べ物（たべもの）`、
+     * `見た目（みため）` 的括号拼的是整个词的标准读音。拿词典把整段读一遍，
+     * 对得上就不收窄（`何故か感情（かんじょう）` 也会因此保持整段 —— 那是整句念的）。
+     */
+    if (/[\u3041-\u3096\u30A1-\u30FA\u30FC]/.test(base) && !RE_ONLY_KANA.test(base.charAt(base.length - 1))) {
+      var cutAt = base.length;
+      while (cutAt > 0 && !RE_ONLY_KANA.test(base.charAt(cutAt - 1))) cutAt--;
+      var tailBase = base.slice(cutAt);
+      if (cutAt > 0 && tailBase && tailBase !== base) {
+        var parenHira = toHira(kana);
+        var fullHira = standardReadingOf(base);
+        if (!fullHira || fullHira !== parenHira) {
+          base = tailBase;
+          start += cutAt;
+        }
+      }
+    }
+    /*
      * 拍数校验：这个底字本身的读音有没有这么长。
      *   汉字最多约 2.5 拍、假名 1 拍、数字 1~2 拍 ——
      *   `夜を越えて(よるをこえて)` 的 越えて 就只有 5 拍的量，6 拍一定盖了前面的词；
@@ -382,6 +405,37 @@
       return null;
     }
     return { base: base, start: start };
+  }
+
+  /**
+   * 一段文字的"标准读音"（词典分词给的，全平假名）。
+   *
+   * 只给括号底字收窄用：判断 `落ち葉（おちば）` 这种"括号拼的是整个词"的情况，
+   * 对不上才收窄（见 parenBaseOf 末尾）。没装分词器 / 分词失败就返回空串，
+   * 调用方按"对不上"处理（宁可收窄，也别把整句圈进来）。
+   */
+  function standardReadingOf(text) {
+    var s = String(text == null ? "" : text);
+    if (!s) return "";
+    var d = deps();
+    if (!d || !d.core || !d.tokenizer || !d.core.tokensToSegments) return "";
+    try {
+      var segs = d.core.tokensToSegments(mergeBareKanji(d.tokenizer.tokenize(s)), { kana: "katakana" });
+      var out = "";
+      for (var i = 0; i < segs.length; i++) {
+        var seg = segs[i];
+        if (!seg) continue;
+        /*
+         * 有注音的段用 rt，没有注音的是假名 / 标点本身：两样都要拼进来，
+         * 否则 `食べ物` 会拼成 タモノ（丢了 べ），永远对不上括号里的 たべもの。
+         */
+        if (seg.rt) out += seg.rt;
+        else if (seg.text) out += seg.text;
+      }
+      return toHira(out);
+    } catch (e) {
+      return "";
+    }
   }
 
   /**
